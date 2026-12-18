@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 import gradio as gr
+from httpx import HTTPError
 from dataclasses import dataclass
 from typing import Any, ClassVar
 from llama_index.core.chat_engine.types import StreamingAgentChatResponse
@@ -158,7 +159,6 @@ class LocalChatbotUI:
         self._variant = "panel"
         self._llm_response = LLMResponse()
         self._speech_recognizer = LocalSpeechRecognizer()
-        self._speech_recognizer.warm_up_async()
         self._history_file = Path(os.getcwd()) / "data" / "chat_history.json"
         self._history_file.parent.mkdir(parents=True, exist_ok=True)
         self._histories = self._load_histories()
@@ -392,8 +392,8 @@ class LocalChatbotUI:
         ]
         if not input_files:
             return
+        self._speech_recognizer.release()
         self._pipeline.store_nodes(input_files=input_files)
-        self._pipeline.set_chat_mode()
 
     def _message_images(self, message: dict[str, Any]) -> list[str]:
         return [
@@ -410,6 +410,10 @@ class LocalChatbotUI:
             if (path := self._file_path(file_data))
             and Path(path).suffix.lower() in MEDIA_SUFFIXES
         ]
+
+    @staticmethod
+    def _is_transcription_request(message: str) -> bool:
+        return bool(re.search(r"\btransc\w*\b|\bverbatim\b", message, re.IGNORECASE))
 
     def _validate_message_files(self, message: dict[str, Any]) -> list[str]:
         paths = [self._file_path(file_data) for file_data in message.get("files") or []]
@@ -590,9 +594,16 @@ class LocalChatbotUI:
                 )
                 if not transcript:
                     raise ValueError("No speech could be detected in the media file.")
+                if not text or self._is_transcription_request(text):
+                    yield (
+                        DefaultElement.DEFAULT_MESSAGE,
+                        chatbot + [[display_text, transcript]],
+                        DefaultElement.COMPLETED_STATUS,
+                    )
+                    return
                 query_text = (
                     f"{transcript}\n\nUser request: "
-                    f"{text or 'Summarize this media clearly.'}"
+                    f"{text}"
                 )
                 self._pipeline.set_chat_mode()
                 response = self._pipeline.query(chat_mode, query_text, chatbot)
@@ -665,17 +676,30 @@ class LocalChatbotUI:
                     )
                     return
             query_text = text or "Summarize the attached file clearly."
-            self._pipeline.set_auto_mode(query_text)
-            self._logger.write("RAG request started from a new chat message.\n")
             console = sys.stdout
-            sys.stdout = self._logger
             try:
+                self._pipeline.set_auto_mode(query_text)
+                self._logger.write("RAG request started from a new chat message.\n")
+                sys.stdout = self._logger
                 response = self._pipeline.query(chat_mode, query_text, chatbot)
                 for m in self._llm_response.stream_response(
                     display_text, chatbot, response
                 ):
                     yield m
                 self._logger.write("RAG response received.\n")
+            except HTTPError as error:
+                response = getattr(error, "response", None)
+                details = (
+                    response.text.strip()
+                    if response is not None and response.text.strip()
+                    else str(error)
+                )
+                self._logger.write(f"RAG request failed: {details}\n")
+                yield (
+                    DefaultElement.DEFAULT_MESSAGE,
+                    chatbot + [[display_text, f"Chat request failed: {details}"]],
+                    "Model request failed",
+                )
             finally:
                 sys.stdout = console
 
@@ -772,18 +796,23 @@ class LocalChatbotUI:
         return (gr.update(visible=visible), gr.update(visible=visible))
 
     def _processing_document(
-        self, document: list[str], progress=gr.Progress(track_tqdm=True)
+        self, document: list[Any], progress=gr.Progress(track_tqdm=True)
     ):
         document = document or []
         if self._host == "host.docker.internal":
             input_files = []
-            for file_path in document:
-                dest = os.path.join(self._data_dir, file_path.split("/")[-1])
+            for file_data in document:
+                file_path = self._file_path(file_data)
+                dest = os.path.join(self._data_dir, Path(file_path).name)
                 shutil.move(src=file_path, dst=dest)
                 input_files.append(dest)
+            self._speech_recognizer.release()
             self._pipeline.store_nodes(input_files=input_files)
         else:
-            self._pipeline.store_nodes(input_files=document)
+            self._speech_recognizer.release()
+            self._pipeline.store_nodes(
+                input_files=[self._file_path(file_data) for file_data in document]
+            )
         self._pipeline.set_chat_mode()
         gr.Info("Processing Completed!")
         return (self._pipeline.get_system_prompt(), DefaultElement.COMPLETED_STATUS)
@@ -991,7 +1020,7 @@ class LocalChatbotUI:
                             documents = gr.Files(
                                 label="Knowledge files",
                                 value=[],
-                                file_types=CHAT_FILE_TYPES,
+                                file_types=sorted(DOCUMENT_SUFFIXES),
                                 file_count="multiple",
                                 height=150,
                                 interactive=True,
@@ -1007,6 +1036,7 @@ class LocalChatbotUI:
                                         ".md",
                                         ".json",
                                         ".docx",
+                                        ".xlsx",
                                     ],
                                     file_count="multiple",
                                     min_width=20,
@@ -1041,14 +1071,7 @@ class LocalChatbotUI:
                                 elem_id="message-input",
                                 value=DefaultElement.DEFAULT_MESSAGE,
                                 placeholder="Enter you message:",
-                                file_types=[
-                                    ".txt",
-                                    ".pdf",
-                                    ".csv",
-                                    ".md",
-                                    ".json",
-                                    ".docx",
-                                ],
+                                file_types=CHAT_FILE_TYPES,
                                 show_label=False,
                                 scale=6,
                                 lines=1,
@@ -1107,8 +1130,6 @@ class LocalChatbotUI:
                 outputs=[message, chatbot, status, model],
             ).then(self._change_model, inputs=[model], outputs=[status])
             message.submit(
-                self._upload_document, inputs=[documents, message], outputs=[documents]
-            ).then(
                 self._get_respone,
                 inputs=[chat_mode, message, chatbot, current_history],
                 outputs=[message, chatbot, status],

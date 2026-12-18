@@ -13,11 +13,11 @@ class OllamaSettings(BaseModel):
     request_timeout: float = Field(default=300, description="Request timeout")
     port: int = Field(default=11434, description="Port number")
     context_window: int = Field(
-        default=32768, description="Maximum Ollama context window in tokens"
+        default=8192, description="Maximum Ollama context window in tokens"
     )
     temperature: float = Field(default=0.1, description="Temperature")
     chat_token_limit: int = Field(
-        default=24000, description="Maximum conversation memory in tokens"
+        default=6000, description="Maximum conversation memory in tokens"
     )
 
 

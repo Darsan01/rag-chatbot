@@ -97,7 +97,10 @@ class LocalRetriever:
         llm = llm or Settings.llm
         return VectorIndexRetriever(
             index=vector_index,
-            similarity_top_k=self._setting.retriever.similarity_top_k,
+            similarity_top_k=min(
+                self._setting.retriever.similarity_top_k,
+                self._setting.retriever.top_k_rerank,
+            ),
             embed_model=Settings.embed_model,
             verbose=True,
         )
@@ -181,11 +184,9 @@ class LocalRetriever:
         nodes: List[BaseNode],
         llm: LLM | None = None,
         language: str = "eng",
+        use_router: bool = True,
     ):
         vector_index = VectorStoreIndex(nodes=nodes)
-        if len(nodes) > self._setting.retriever.top_k_rerank:
-            retriever = self._get_router_retriever(vector_index, llm, language)
-        else:
-            retriever = self._get_normal_retriever(vector_index, llm, language)
-
-        return retriever
+        if use_router and len(nodes) > self._setting.retriever.top_k_rerank:
+            return self._get_router_retriever(vector_index, llm, language)
+        return self._get_normal_retriever(vector_index, llm, language)

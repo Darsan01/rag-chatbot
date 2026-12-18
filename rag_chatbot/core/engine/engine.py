@@ -33,7 +33,7 @@ class LocalChatEngine:
 
         # Chat engine with documents
         retriever = self._retriever.get_retrievers(
-            llm=llm, language=language, nodes=nodes
+            llm=llm, language=language, nodes=nodes, use_router=False
         )
         return CondensePlusContextChatEngine.from_defaults(
             retriever=retriever,

@@ -1,8 +1,9 @@
 import base64
 import binascii
+import gc
 import io
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Lock
 from typing import Any
 
 import numpy as np
@@ -32,11 +33,15 @@ class LocalSpeechRecognizer:
                     )
         return self._pipeline
 
-    def warm_up(self) -> None:
-        self._get_pipeline()
-
-    def warm_up_async(self) -> None:
-        Thread(target=self.warm_up, daemon=True, name="whisper-warmup").start()
+    def release(self) -> None:
+        with self._transcription_lock:
+            with self._pipeline_lock:
+                model_pipeline, self._pipeline = self._pipeline, None
+            if model_pipeline is not None:
+                del model_pipeline
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
 
     @staticmethod
     def _read_audio_file(path: Path) -> tuple[int, np.ndarray]:
@@ -49,17 +54,20 @@ class LocalSpeechRecognizer:
                     stream = next(
                         stream for stream in container.streams if stream.type == "audio"
                     )
-                    frames = [
-                        frame.to_ndarray(format="flt")
-                        for frame in container.decode(stream)
-                    ]
+                    resampler = av.AudioResampler(
+                        format="flt", layout="mono", rate=16000
+                    )
+                    frames = []
+                    for frame in container.decode(stream):
+                        frames.extend(resampler.resample(frame))
+                    frames.extend(resampler.resample(None))
                     if not frames:
                         raise ValueError("The recording contains no audio frames.")
-                    audio = np.concatenate(frames, axis=1)
-                    if audio.shape[0] > 1:
-                        audio = audio.mean(axis=0)
-                    return int(stream.rate or 16000), audio.astype("float32")
-            except (av.error.Error, StopIteration, ValueError) as error:
+                    audio = np.concatenate(
+                        [frame.to_ndarray().reshape(-1) for frame in frames]
+                    )
+                    return 16000, audio.astype("float32")
+            except (av.error.FFmpegError, StopIteration, ValueError) as error:
                 raise ValueError(
                     f"Recorded audio could not be decoded: {error}"
                 ) from error
