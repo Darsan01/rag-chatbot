@@ -31,12 +31,15 @@ dependencies = [
     "accelerate>=1.1,<2",
     "safetensors>=0.4.5,<1",
     "openpyxl>=3.1,<4",
+    "numpy>=1.26.4",
+    "httpx>=0.28.1",
+    "pillow>=10.4.0",
 ]
 
 [dependency-groups]
 dev = [
     "ruff>=0.6.9,<0.7",
-    "deptry>=0.20.0,<0.21",
+    "deptry>=0.23,<0.25",
     "pytest>=8.3.3,<9",
 ]
 
@@ -45,7 +48,8 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.deptry.per_rule_ignores]
-DEP002 = ["sentence-transformers"]
+DEP004 = ["pytest"]
+DEP002 = ["sentence-transformers", "accelerate", "safetensors", "openpyxl"]
 
 [tool.ruff]
 # Exclude a variety of commonly ignored directories.

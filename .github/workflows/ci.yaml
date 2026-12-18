@@ -5,9 +5,10 @@ on:
   push:
     paths:
       - ".github/**"
-      - "serve/src/**"
-      - "serve/pyproject.toml"
-      - "serve/uv.lock"
+      - "rag_chatbot/**"
+      - "pyproject.toml"
+      - "uv.lock"
+      - "Makefile"
 
   workflow_dispatch:
 
@@ -38,3 +39,6 @@ jobs:
         with:
           context-directory: .
           python-version: 3.11
+
+      - name: Run automated unit tests
+        run: uv run --locked pytest -q
